@@ -641,6 +641,10 @@ const Workspace = (() => {
 
   function showEmptyState() {
     hideAllViewerStates();
+    const pdfFrame = el('viewer-pdf-iframe');
+    const urlFrame = el('viewer-url-iframe');
+    if (pdfFrame) pdfFrame.src = 'about:blank';
+    if (urlFrame) urlFrame.src = 'about:blank';
     const empty = el('viewer-empty'); if (empty) empty.style.display = 'flex';
     const label = el('study-active-label'); if (label) label.textContent = 'No resource selected';
     activeResourceId = null;
