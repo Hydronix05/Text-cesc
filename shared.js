@@ -970,6 +970,14 @@ const Chat = (() => {
       const avWrap = document.createElement('div');
       avWrap.className = 'chat-convo-av-wrap';
       avWrap.appendChild(buildAvatar(c.name, c.avatarUrl, 44, 'chat-convo-av'));
+      const isOnline = onlineUsers.some(user => user.user_id === c.otherUser?.id);
+      if (isOnline) {
+        const onlineDot = document.createElement('span');
+        onlineDot.className = 'chat-convo-online-dot';
+        onlineDot.setAttribute('aria-label', 'Online');
+        onlineDot.title = 'Online';
+        avWrap.appendChild(onlineDot);
+      }
       item.appendChild(avWrap);
 
       const info = document.createElement('div');
@@ -1436,6 +1444,8 @@ const Chat = (() => {
       String(a.display_name || a.username).localeCompare(String(b.display_name || b.username))
     );
     renderOnlineUsers();
+    // Keep inbox presence dots in sync without reloading conversations.
+    if (!currentConvo) renderConversationList();
   }
 
   function formatOnlineDuration(onlineAt) {
