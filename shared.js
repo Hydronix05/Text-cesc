@@ -826,6 +826,9 @@ const Chat = (() => {
     await loadRequests();
     startListRealtime();
     startPresenceRealtime();
+    setInterval(() => {
+      if (onlineListOpen) renderOnlineUsers();
+    }, 60000);
     updateLastSeen();
     setInterval(updateLastSeen, 45000);
     document.addEventListener('visibilitychange', () => {
