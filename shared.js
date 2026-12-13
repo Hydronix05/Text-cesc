@@ -759,6 +759,19 @@ const Workspace = (() => {
 
   function bindKeyboardShortcuts() {
     document.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+        const target = e.target;
+        const isTyping = target instanceof HTMLElement && (
+          target.matches('input, textarea, select, button, a, [contenteditable="true"]') ||
+          !!target.closest('button, a, [contenteditable="true"]')
+        );
+        if (!isTyping && !panelOpen) {
+          e.preventDefault();
+          openRightPanel();
+          return;
+        }
+      }
+
       if (e.ctrlKey && e.key === ']') { e.preventDefault(); closeRightPanel(); }
       else if (e.ctrlKey && e.key === 'ArrowDown') { e.preventDefault(); openTopPanel(); }
       else if (e.ctrlKey && e.key === 'ArrowUp') { e.preventDefault(); closeTopPanel(); }
