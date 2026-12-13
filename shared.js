@@ -271,10 +271,9 @@ async function logout() {
 // PFP CACHE
 // ─────────────────────────────────────────────────────────────────
 async function loadPfpCache() {
-  try {
-    const { data } = await supabaseClient.from('profiles').select('username, pfp_url');
-    if (data) data.forEach(p => { pfpCache[p.username] = p.pfp_url || null; });
-  } catch (e) { console.error('loadPfpCache error:', e); }
+  // Keep only the signed-in user's avatar locally. Fetching every profile at startup
+  // creates unnecessary database egress; chat queries hydrate only needed users.
+  if (currentUser?.username) pfpCache[currentUser.username] = currentUser.pfp_url || null;
 }
 
 function buildAvatar(username, pfpUrl, size = 40, cls = '') {
@@ -329,10 +328,13 @@ let _lastSeenUpdate = 0;
 async function updateLastSeen() {
   if (!session) return;
   const now = Date.now();
-  if (now - _lastSeenUpdate < 10000) return;
-  _lastSeenUpdate = now;
+  if (now - _lastSeenUpdate < 45000) return;
   try {
-    await supabaseClient.from('profiles').update({ last_seen: new Date().toISOString() }).eq('id', session.user.id);
+    const { error } = await supabaseClient.from('profiles')
+      .update({ last_seen: new Date(now).toISOString() })
+      .eq('id', session.user.id);
+    if (error) throw error;
+    _lastSeenUpdate = now;
   } catch (e) { console.error('updateLastSeen error:', e); }
 }
 
@@ -356,16 +358,9 @@ async function updateStreak() {
 // ─────────────────────────────────────────────────────────────────
 // ONLINE COUNT
 // ─────────────────────────────────────────────────────────────────
-async function loadOnlineCount() {
-  try {
-    const cutoff = new Date(Date.now() - 2 * 60 * 1000).toISOString();
-    const { count } = await supabaseClient
-      .from('profiles')
-      .select('*', { count: 'exact', head: true })
-      .gte('last_seen', cutoff);
-    const el = document.getElementById('cmh-online-count');
-    if (el) el.textContent = count ?? '?';
-  } catch (e) { console.error('loadOnlineCount error:', e); }
+function loadOnlineCount() {
+  // Online state is driven by Supabase Realtime Presence, not repeated count queries.
+  if (window.Chat?.refreshOnlineUI) window.Chat.refreshOnlineUI();
 }
 
 initTheme();
@@ -698,9 +693,9 @@ const Workspace = (() => {
   function toggleRightPanel() { panelOpen ? closeRightPanel() : openRightPanel(); }
 
   function restoreRightPanelState() {
-    if (localStorage.getItem('cesc_right_panel_open') === 'true') {
-      setTimeout(openRightPanel, 50);
-    }
+    // The panel must start closed; the Enter button is its only opener.
+    try { localStorage.setItem('cesc_right_panel_open', 'false'); } catch (e) {}
+    closeRightPanel();
   }
 
   function restorePanelWidth() {
@@ -764,8 +759,7 @@ const Workspace = (() => {
 
   function bindKeyboardShortcuts() {
     document.addEventListener('keydown', (e) => {
-      if (e.ctrlKey && e.key === '[') { e.preventDefault(); openRightPanel(); }
-      else if (e.ctrlKey && e.key === ']') { e.preventDefault(); closeRightPanel(); }
+      if (e.ctrlKey && e.key === ']') { e.preventDefault(); closeRightPanel(); }
       else if (e.ctrlKey && e.key === 'ArrowDown') { e.preventDefault(); openTopPanel(); }
       else if (e.ctrlKey && e.key === 'ArrowUp') { e.preventDefault(); closeTopPanel(); }
       else if (e.key === 'Escape') {
@@ -799,6 +793,9 @@ const Chat = (() => {
   let allUsers = [];
   let listRealtimeChannel = null;
   let messageRealtimeChannel = null;
+  let presenceChannel = null;
+  let onlineUsers = [];
+  let onlineListOpen = false;
   let loadedMessageIds = new Set();
   let oldestMessageAt = null;
   let hasMoreMessages = true;
@@ -828,8 +825,12 @@ const Chat = (() => {
     if (globalTab) globalTab.style.opacity = '0.35';
     await loadRequests();
     startListRealtime();
-    loadOnlineCount();
-    setInterval(loadOnlineCount, 15000);
+    startPresenceRealtime();
+    updateLastSeen();
+    setInterval(updateLastSeen, 45000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') updateLastSeen();
+    });
 
     const input = el('conversation-input');
     if (input) {
@@ -1355,17 +1356,128 @@ const Chat = (() => {
   }
 
   function startListRealtime() {
-    if (!session) return;
+    if (!session || listRealtimeChannel) return;
     listRealtimeChannel = supabaseClient
-      .channel('chat-list-realtime')
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'dm_messages' }, () => {
-        if (!currentConvo) loadConversations().then(renderConversationList);
+      .channel('text-cesc-chat-list')
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'dm_messages' }, (payload) => {
+        const message = payload?.new;
+        if (!message?.conversation_id) return;
+        const convo = conversations.find(c => c.id === message.conversation_id);
+        if (!convo) {
+          // A new conversation appeared on another device: hydrate only in this uncommon case.
+          if (!currentConvo) loadConversations().then(renderConversationList);
+          return;
+        }
+        if (!convo.lastMessageAt || new Date(message.created_at) > new Date(convo.lastMessageAt)) {
+          convo.lastMessageAt = message.created_at;
+          conversations.sort((a, b) => new Date(b.lastMessageAt || 0) - new Date(a.lastMessageAt || 0));
+          if (!currentConvo) renderConversationList();
+        }
       })
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'conversations' }, () => {
-        if (!currentConvo) loadConversations().then(renderConversationList);
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'conversations' }, (payload) => {
+        const updated = payload?.new;
+        const convo = conversations.find(c => c.id === updated?.id);
+        if (!convo || !updated.last_message_at) return;
+        convo.lastMessageAt = updated.last_message_at;
+        conversations.sort((a, b) => new Date(b.lastMessageAt || 0) - new Date(a.lastMessageAt || 0));
+        if (!currentConvo) renderConversationList();
       })
       .subscribe();
   }
+
+  function startPresenceRealtime() {
+    if (!session || presenceChannel) return;
+    presenceChannel = supabaseClient.channel('text-cesc-presence-v1', {
+      config: { presence: { key: session.user.id } }
+    });
+
+    presenceChannel
+      .on('presence', { event: 'sync' }, syncOnlineUsers)
+      .on('presence', { event: 'join' }, syncOnlineUsers)
+      .on('presence', { event: 'leave' }, syncOnlineUsers)
+      .subscribe(async (status) => {
+        if (status === 'SUBSCRIBED') {
+          await presenceChannel.track({
+            user_id: session.user.id,
+            username: currentUser?.username || session.user.email?.split('@')[0] || 'user',
+            display_name: currentUser?.display_name || currentUser?.username || 'User',
+            pfp_url: currentUser?.pfp_url || null,
+            online_at: new Date().toISOString()
+          });
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          console.warn('[presence] subscription status:', status);
+        }
+      });
+  }
+
+  function syncOnlineUsers() {
+    if (!presenceChannel) return;
+    const state = presenceChannel.presenceState();
+    const byUser = new Map();
+    Object.values(state || {}).flat().forEach(meta => {
+      if (!meta?.user_id) return;
+      const existing = byUser.get(meta.user_id);
+      if (!existing || new Date(meta.online_at || 0) < new Date(existing.online_at || 0)) {
+        byUser.set(meta.user_id, meta);
+      }
+    });
+    onlineUsers = [...byUser.values()].sort((a, b) =>
+      String(a.display_name || a.username).localeCompare(String(b.display_name || b.username))
+    );
+    renderOnlineUsers();
+  }
+
+  function formatOnlineDuration(onlineAt) {
+    const seconds = Math.max(0, Math.floor((Date.now() - new Date(onlineAt || Date.now()).getTime()) / 1000));
+    if (seconds < 60) return 'Online for less than a minute';
+    if (seconds < 3600) return 'Online for ' + Math.floor(seconds / 60) + 'm';
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    return 'Online for ' + hours + 'h' + (minutes ? ' ' + minutes + 'm' : '');
+  }
+
+  function renderOnlineUsers() {
+    const list = el('cmh-online-users');
+    const count = el('cmh-online-count');
+    if (count) count.textContent = onlineUsers.length + ' online';
+    if (!list) return;
+    if (!onlineUsers.length) {
+      list.innerHTML = '<div class="cmh-online-empty">No one else is online in Text-CESC right now.</div>';
+      return;
+    }
+    list.innerHTML = '';
+    onlineUsers.forEach(user => {
+      const row = document.createElement('div');
+      row.className = 'cmh-online-user';
+      row.appendChild(buildAvatar(user.username, user.pfp_url, 34, 'cmh-online-avatar'));
+      const info = document.createElement('div');
+      info.className = 'cmh-online-user-info';
+      const name = document.createElement('div');
+      name.className = 'cmh-online-user-name';
+      name.textContent = user.user_id === session?.user?.id ? (user.display_name || user.username) + ' (you)' : (user.display_name || user.username || 'User');
+      const duration = document.createElement('div');
+      duration.className = 'cmh-online-user-duration';
+      duration.textContent = formatOnlineDuration(user.online_at);
+      info.append(name, duration);
+      row.append(info);
+      const dot = document.createElement('span');
+      dot.className = 'cmh-online-user-dot';
+      row.append(dot);
+      list.append(row);
+    });
+  }
+
+  function toggleOnlineList() {
+    const list = el('cmh-online-list');
+    if (!list) return;
+    onlineListOpen = !onlineListOpen;
+    list.hidden = !onlineListOpen;
+    const button = el('cmh-online');
+    if (button) button.setAttribute('aria-expanded', String(onlineListOpen));
+    if (onlineListOpen) renderOnlineUsers();
+  }
+
+  function refreshOnlineUI() { renderOnlineUsers(); }
 
   function startMessageRealtime(convo) {
     stopMessageRealtime();
@@ -1401,7 +1513,7 @@ const Chat = (() => {
   return {
     init, setTab, backToList, openConversation, openGlobalChat,
     sendMessage, autoGrowInput, openNewChatPicker, closeNewChatPicker,
-    filterNewChatUsers, isModalOpen,
+    filterNewChatUsers, isModalOpen, toggleOnlineList, refreshOnlineUI,
   };
 })();
 
