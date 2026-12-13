@@ -379,6 +379,7 @@ const Workspace = (() => {
 
   let resources = [];
   let activeResourceId = null;
+  const pdfObjectUrls = new Map();
   let lastExternalUrl = '';
   let panelOpen = false;
   let topPanelOpen = false;
@@ -448,6 +449,8 @@ const Workspace = (() => {
     const idx = resources.findIndex(r => r.id === id);
     if (idx === -1) return;
     resources.splice(idx, 1);
+    const pdfUrl = pdfObjectUrls.get(id);
+    if (pdfUrl) { URL.revokeObjectURL(pdfUrl); pdfObjectUrls.delete(id); }
     if (activeResourceId === id) { activeResourceId = null; showEmptyState(); }
     saveResources();
     renderResourceList();
@@ -457,24 +460,31 @@ const Workspace = (() => {
     if (resources.length === 0) return;
     resources = [];
     activeResourceId = null;
+    pdfObjectUrls.forEach(url => URL.revokeObjectURL(url));
+    pdfObjectUrls.clear();
     saveResources();
     renderResourceList();
     showEmptyState();
     showToast('All resources cleared', 'success');
   }
 
-  function parseYouTube(url) {
-    const patterns = [
-      /(?:youtube\.com\/watch\?v=)([a-zA-Z0-9_-]{11})/,
-      /(?:youtu\.be\/)([a-zA-Z0-9_-]{11})/,
-      /(?:youtube\.com\/shorts\/)([a-zA-Z0-9_-]{11})/,
-      /(?:youtube\.com\/embed\/)([a-zA-Z0-9_-]{11})/
-    ];
-    for (const p of patterns) {
-      const m = url.match(p);
-      if (m) return { videoId: m[1], embedUrl: `https://www.youtube-nocookie.com/embed/${m[1]}` };
-    }
-    return null;
+  function parseYouTube(rawUrl) {
+    try {
+      const parsed = new URL(rawUrl);
+      const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+      let videoId = '';
+      if (host === 'youtu.be') {
+        videoId = parsed.pathname.split('/').filter(Boolean)[0] || '';
+      } else if (['youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtube-nocookie.com'].includes(host)) {
+        videoId = parsed.searchParams.get('v') || '';
+        if (!videoId) {
+          const parts = parsed.pathname.split('/').filter(Boolean);
+          if (['embed', 'shorts', 'live', 'v'].includes(parts[0])) videoId = parts[1] || '';
+        }
+      }
+      if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return null;
+      return { videoId, embedUrl: `https://www.youtube-nocookie.com/embed/${videoId}?playsinline=1&rel=0` };
+    } catch (e) { return null; }
   }
 
   function renderResourceList() {
@@ -546,38 +556,65 @@ const Workspace = (() => {
     if (topPanelOpen) closeTopPanel();
   }
 
-  function displayResource(res) {
+  async function displayResource(res) {
     hideAllViewerStates();
     const label = el('study-active-label');
     if (label) label.textContent = res.title || 'Resource';
     lastExternalUrl = res.originalUrl || res.url || '';
 
+    const pdfFrame = el('viewer-pdf-iframe');
+    const urlFrame = el('viewer-url-iframe');
+    if (res.type !== 'pdf' && pdfFrame) pdfFrame.src = 'about:blank';
+    if (res.type !== 'youtube' && res.type !== 'url' && urlFrame) urlFrame.src = 'about:blank';
+
     if (res.type === 'pdf') {
       showViewerLoading();
-      const iframe = el('viewer-pdf-iframe');
-      if (iframe) { iframe.src = res.url; iframe.onload = () => showViewerFrame('viewer-pdf'); }
-      return;
-    }
-    if (res.type === 'youtube' || res.type === 'url') {
-      showViewerLoading();
-      const iframe = el('viewer-url-iframe');
-      if (iframe) {
-        iframe.src = res.url;
-        iframe.onload = () => showViewerFrame('viewer-url');
-        clearTimeout(iframe._t);
-        iframe._t = setTimeout(() => {
-          if (el('viewer-loading').style.display !== 'none') showViewerFrame('viewer-url');
-        }, 1800);
+      if (!pdfFrame) { showViewerError('PDF viewer is unavailable.'); return; }
+      try {
+        let pdfUrl = res.url;
+        if (typeof pdfUrl === 'string' && pdfUrl.startsWith('data:application/pdf')) {
+          let objectUrl = pdfObjectUrls.get(res.id);
+          if (!objectUrl) {
+            const response = await fetch(pdfUrl);
+            if (!response.ok) throw new Error('Could not read saved PDF.');
+            const blob = await response.blob();
+            objectUrl = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
+            pdfObjectUrls.set(res.id, objectUrl);
+          }
+          pdfUrl = objectUrl;
+        }
+        if (activeResourceId !== res.id) return;
+        pdfFrame.onload = () => { if (activeResourceId === res.id) showViewerFrame('viewer-pdf'); };
+        pdfFrame.onerror = () => { if (activeResourceId === res.id) showViewerError('This PDF could not be displayed in the browser.'); };
+        pdfFrame.src = pdfUrl;
+      } catch (error) {
+        console.error('[PDF viewer]', error);
+        if (activeResourceId === res.id) showViewerError('Could not open this PDF. Try uploading it again or opening it in a new tab.');
       }
       return;
     }
+
+    if (res.type === 'youtube' || res.type === 'url') {
+      showViewerLoading();
+      if (!urlFrame) { showViewerError('Resource viewer is unavailable.'); return; }
+      urlFrame.onload = () => { if (activeResourceId === res.id) showViewerFrame('viewer-url'); };
+      urlFrame.src = res.url;
+      clearTimeout(urlFrame._t);
+      urlFrame._t = setTimeout(() => {
+        if (activeResourceId === res.id && el('viewer-loading')?.style.display !== 'none') showViewerFrame('viewer-url');
+      }, 2200);
+      return;
+    }
+
     if (res.type === 'image') {
       const img = el('viewer-local-img');
       const txt = el('viewer-local-text');
       if (img && txt) {
-        img.src = res.url; img.style.display = 'block'; txt.style.display = 'none';
-        img.onload = () => showViewerFrame('viewer-local');
-        img.onerror = () => showViewerError('Image could not be loaded.');
+        img.onload = () => { if (activeResourceId === res.id) showViewerFrame('viewer-local'); };
+        img.onerror = () => { if (activeResourceId === res.id) showViewerError('Image could not be loaded.'); };
+        img.src = res.url;
+        img.style.display = 'block';
+        txt.style.display = 'none';
       }
       return;
     }
@@ -585,7 +622,10 @@ const Workspace = (() => {
       const img = el('viewer-local-img');
       const txt = el('viewer-local-text');
       if (img && txt) {
-        img.style.display = 'none'; txt.textContent = res.url; txt.style.display = 'block';
+        img.src = '';
+        img.style.display = 'none';
+        txt.textContent = res.url;
+        txt.style.display = 'block';
         showViewerFrame('viewer-local');
       }
       return;
@@ -597,8 +637,6 @@ const Workspace = (() => {
     ['viewer-empty','viewer-loading','viewer-error','viewer-pdf','viewer-url','viewer-local'].forEach(id => {
       const n = el(id); if (n) n.style.display = 'none';
     });
-    const p = el('viewer-pdf-iframe'); if (p) p.src = 'about:blank';
-    const u = el('viewer-url-iframe'); if (u) u.src = 'about:blank';
   }
 
   function showEmptyState() {
@@ -757,6 +795,10 @@ const Chat = (() => {
   let allUsers = [];
   let listRealtimeChannel = null;
   let messageRealtimeChannel = null;
+  let loadedMessageIds = new Set();
+  let oldestMessageAt = null;
+  let hasMoreMessages = true;
+  let loadingOlderMessages = false;
   let initialized = false;
 
   function el(id) { return document.getElementById(id); }
@@ -954,9 +996,18 @@ const Chat = (() => {
     const messages = el('conversation-messages');
     messages.innerHTML = '<div class="chat-list-loading"><div class="mini-spinner"></div></div>';
 
+    loadedMessageIds = new Set();
+    oldestMessageAt = null;
+    hasMoreMessages = true;
+    loadingOlderMessages = false;
+    messages.onscroll = () => {
+      if (messages.scrollTop <= 48 && hasMoreMessages && !loadingOlderMessages && currentConvo?.id === convo.id) {
+        loadOlderMessages(convo);
+      }
+    };
+    startMessageRealtime(convo);
     await loadMessages(convo);
     markAsRead(convo);
-    startMessageRealtime(convo);
   }
 
   function backToList() {
@@ -974,45 +1025,73 @@ const Chat = (() => {
   // LOAD MESSAGES — uses dm_messages inline username/display_name
   // ─────────────────────────────────────────────────────────────
   async function loadMessages(convo) {
-    if (!session) return;
+    if (!session || currentConvo?.id !== convo.id) return;
     const messages = el('conversation-messages');
     if (!messages) return;
-
     try {
       const { data, error } = await supabaseClient
         .from('dm_messages')
         .select('id, conversation_id, user_id, username, display_name, content, image_url, edited, reply_to, reply_username, reply_preview, created_at, seen_at, system_type')
         .eq('conversation_id', convo.id)
         .is('deleted_at', null)
-        .order('created_at', { ascending: true })
-        .limit(100);
-
-      if (error) { console.error('[loadMessages]', error); messages.innerHTML = '<div class="chat-list-empty"><p>Could not load messages</p></div>'; return; }
-
-      const msgs = data || [];
-      if (msgs.length === 0) {
-        messages.innerHTML = `
-          <div class="chat-list-empty">
-            <i class="fas fa-comment"></i>
-            <p>No messages yet</p>
-            <span>Say hi!</span>
-          </div>`;
+        .order('created_at', { ascending: false })
+        .limit(20);
+      if (error) throw error;
+      const latest = (data || []).reverse();
+      messages.innerHTML = '';
+      loadedMessageIds = new Set();
+      if (latest.length === 0) {
+        hasMoreMessages = false;
+        oldestMessageAt = null;
+        messages.innerHTML = `<div class="chat-list-empty"><i class="fas fa-comment"></i><p>No messages yet</p><span>Say hi!</span></div>`;
         return;
       }
-
-      messages.innerHTML = '';
-      msgs.forEach(m => appendMessage(m));
+      latest.forEach(m => appendMessage(m));
+      oldestMessageAt = latest[0].created_at;
+      hasMoreMessages = latest.length === 20;
       scrollToBottom();
     } catch (e) {
-      console.error('loadMessages exception:', e);
+      console.error('[loadMessages]', e);
       messages.innerHTML = '<div class="chat-list-empty"><p>Could not load messages</p></div>';
     }
   }
 
-  function appendMessage(m) {
+  async function loadOlderMessages(convo) {
+    if (!session || !convo || currentConvo?.id !== convo.id || !hasMoreMessages || loadingOlderMessages || !oldestMessageAt) return;
+    const messages = el('conversation-messages');
+    if (!messages) return;
+    loadingOlderMessages = true;
+    const previousHeight = messages.scrollHeight;
+    const previousTop = messages.scrollTop;
+    try {
+      const { data, error } = await supabaseClient
+        .from('dm_messages')
+        .select('id, conversation_id, user_id, username, display_name, content, image_url, edited, reply_to, reply_username, reply_preview, created_at, seen_at, system_type')
+        .eq('conversation_id', convo.id)
+        .is('deleted_at', null)
+        .lt('created_at', oldestMessageAt)
+        .order('created_at', { ascending: false })
+        .limit(20);
+      if (error) throw error;
+      const older = data || [];
+      if (older.length === 0) { hasMoreMessages = false; return; }
+      older.forEach(m => appendMessage(m, true));
+      oldestMessageAt = older[older.length - 1].created_at;
+      hasMoreMessages = older.length === 20;
+      messages.scrollTop = messages.scrollHeight - previousHeight + previousTop;
+    } catch (e) {
+      console.error('[loadOlderMessages]', e);
+    } finally {
+      loadingOlderMessages = false;
+    }
+  }
+
+  function appendMessage(m, prepend = false) {
     const messages = el('conversation-messages');
     if (!messages) return;
 
+    if (!m?.id || loadedMessageIds.has(m.id)) return;
+    loadedMessageIds.add(m.id);
     const isMine = m.user_id === session?.user?.id;
     // Prefer inline display_name; fall back to inline username; fall back to pfpCache
     const displayName = m.display_name || m.username || 'Unknown';
@@ -1020,6 +1099,7 @@ const Chat = (() => {
 
     const wrap = document.createElement('div');
     wrap.className = 'chat-msg ' + (isMine ? 'mine' : 'theirs');
+    wrap.dataset.messageId = String(m.id);
 
     if (!isMine) {
       const av = buildAvatar(m.username || displayName, pfp, 28, 'chat-msg-av');
@@ -1034,7 +1114,8 @@ const Chat = (() => {
       <div class="chat-msg-time">${formatTime(m.created_at)}</div>
     `;
     wrap.appendChild(bubble);
-    messages.appendChild(wrap);
+    if (prepend) messages.insertBefore(wrap, messages.firstChild);
+    else messages.appendChild(wrap);
   }
 
   function scrollToBottom() {
@@ -1047,30 +1128,31 @@ const Chat = (() => {
     const input = el('conversation-input');
     const content = input?.value.trim();
     if (!content) return;
-
     input.value = '';
     autoGrowInput(input);
-
     try {
-      // dm_messages stores username + display_name inline — supply them
       const myUsername = currentUser?.username || session.user.email?.split('@')[0] || 'user';
       const myDisplay = currentUser?.display_name || currentUser?.username || myUsername;
-
-      await supabaseClient.from('dm_messages').insert({
-        conversation_id: currentConvo.id,
-        user_id: session.user.id,
-        username: myUsername,
-        display_name: myDisplay,
-        content,
-      });
-
+      const { data: inserted, error } = await supabaseClient
+        .from('dm_messages')
+        .insert({
+          conversation_id: currentConvo.id,
+          user_id: session.user.id,
+          username: myUsername,
+          display_name: myDisplay,
+          content,
+        })
+        .select('id, conversation_id, user_id, username, display_name, content, image_url, edited, reply_to, reply_username, reply_preview, created_at, seen_at, system_type')
+        .single();
+      if (error) throw error;
+      if (inserted) { appendMessage(inserted); scrollToBottom(); }
       await supabaseClient.from('conversations').update({
         last_message_at: new Date().toISOString()
       }).eq('id', currentConvo.id);
-
-      await loadMessages(currentConvo);
     } catch (e) {
       console.error('sendMessage error:', e);
+      if (input) input.value = content;
+      autoGrowInput(input);
       showToast('Failed to send message', 'error');
     }
   }
@@ -1280,9 +1362,23 @@ const Chat = (() => {
     messageRealtimeChannel = supabaseClient
       .channel('msg-' + convo.id)
       .on('postgres_changes',
-          { event: 'INSERT', schema: 'public', table: 'dm_messages', filter: `conversation_id=eq.${convo.id}` },
-          () => { loadMessages(convo); })
-      .subscribe();
+        { event: 'INSERT', schema: 'public', table: 'dm_messages', filter: `conversation_id=eq.${convo.id}` },
+        (payload) => {
+          if (currentConvo?.id !== convo.id) return;
+          const incoming = payload?.new;
+          if (!incoming || incoming.deleted_at) return;
+          const messages = el('conversation-messages');
+          const wasNearBottom = messages
+            ? messages.scrollHeight - messages.scrollTop - messages.clientHeight < 120
+            : true;
+          appendMessage(incoming);
+          if (wasNearBottom) scrollToBottom();
+        })
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          console.warn('[message realtime] subscription status:', status);
+        }
+      });
   }
 
   function stopMessageRealtime() {
