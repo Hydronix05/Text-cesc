@@ -1365,6 +1365,14 @@ const Chat = (() => {
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'dm_messages' }, (payload) => {
         const message = payload?.new;
         if (!message?.conversation_id) return;
+
+        // Minimal in-app alert when another person messages while the chat panel is closed.
+        const rightPanel = document.getElementById('right-panel');
+        const panelIsOpen = !!rightPanel?.classList.contains('open');
+        if (message.user_id && message.user_id !== session?.user?.id && !panelIsOpen) {
+          showToast('New notification', 'info');
+        }
+
         const convo = conversations.find(c => c.id === message.conversation_id);
         if (!convo) {
           // A new conversation appeared on another device: hydrate only in this uncommon case.
