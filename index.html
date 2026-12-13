@@ -125,9 +125,9 @@
             </div>
           </div>
           <div class="study-topbar-right">
-            <button class="topbar-btn topbar-btn-icon" onclick="Workspace.toggleRightPanel()" title="Toggle CESC Hub (Ctrl+[ / Ctrl+])">
-              <i class="fas fa-comments"></i>
-              <span class="topbar-btn-label">CESC Hub</span>
+            <button class="topbar-btn topbar-btn-icon" onclick="Workspace.openRightPanel()" title="Enter chat">
+              <i class="fas fa-arrow-right-to-bracket"></i>
+              <span class="topbar-btn-label">Enter</span>
             </button>
           </div>
         </div>
@@ -224,11 +224,15 @@
                 </button>
                 <div class="cmh-title" id="cmh-title">Chat</div>
                 <div class="cmh-actions">
-                  <span class="cmh-online" id="cmh-online">
+                  <button class="cmh-online" id="cmh-online" type="button" onclick="Chat.toggleOnlineList()" aria-expanded="false" aria-controls="cmh-online-list">
                     <span class="online-pulse-ring"><span class="online-pulse-dot"></span></span>
-                    <span id="cmh-online-count">…</span>
-                  </span>
+                    <span id="cmh-online-count">Connecting…</span>
+                  </button>
                 </div>
+              </div>
+              <div class="cmh-online-list" id="cmh-online-list" hidden>
+                <div class="cmh-online-list-title">Online now</div>
+                <div id="cmh-online-users"><div class="cmh-online-empty">Connecting to realtime presence…</div></div>
               </div>
 
               <!-- Conversation list view -->
