@@ -812,7 +812,33 @@ body {
   font-family: 'Space Mono', monospace;
   font-size: 0.62rem;
   color: var(--muted);
+  cursor: pointer;
 }
+.cmh-online:hover { border-color: var(--neon-glow); color: var(--text); }
+.chat-mobile-header { position: relative; }
+.cmh-online-list {
+  position: absolute;
+  top: 56px;
+  right: 8px;
+  z-index: 40;
+  width: min(280px, calc(100vw - 32px));
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 10px;
+  border: 1px solid var(--border2);
+  border-radius: 12px;
+  background: var(--bg2);
+  box-shadow: var(--shadow);
+}
+.cmh-online-list[hidden] { display: none; }
+.cmh-online-list-title { padding: 3px 5px 9px; color: var(--text-bright); font-size: 0.76rem; font-weight: 800; }
+.cmh-online-user { display: flex; align-items: center; gap: 9px; padding: 7px 5px; border-top: 1px solid var(--border); }
+.cmh-online-avatar { width: 34px !important; height: 34px !important; }
+.cmh-online-user-info { flex: 1; min-width: 0; }
+.cmh-online-user-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 0.75rem; font-weight: 700; }
+.cmh-online-user-duration { margin-top: 2px; color: var(--muted); font-size: 0.63rem; }
+.cmh-online-user-dot { width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; background: #22c55e; box-shadow: 0 0 7px rgba(34,197,94,.45); }
+.cmh-online-empty { padding: 12px 5px; color: var(--muted); font-size: 0.7rem; text-align: center; }
 
 .online-pulse-ring {
   position: relative;
