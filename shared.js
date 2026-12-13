@@ -1,6 +1,6 @@
 // ═══════════════════════════════════════════════════════════════════
 // CESC STUDY WORKSPACE — CONSOLIDATED SHARED JAVASCRIPT
-// Used by BOTH chat.html and login.html.
+// Used by index.html and login.html.
 // ═══════════════════════════════════════════════════════════════════
 
 // ─────────────────────────────────────────────────────────────────
@@ -822,9 +822,6 @@ const Chat = (() => {
     // Disable non-DM tabs since this DB only has DM conversations
     const globalTab = document.querySelector('.clt-tab[data-tab="global"]');
     if (globalTab) globalTab.style.opacity = '0.35';
-    const requestsTab = document.querySelector('.clt-tab[data-tab="requests"]');
-    if (requestsTab) requestsTab.style.opacity = '0.35';
-
     await loadRequests();
     startListRealtime();
     loadOnlineCount();
@@ -1176,42 +1173,35 @@ const Chat = (() => {
     if (!session) return;
     const panel = el('chat-list-requests');
     if (!panel) return;
-    // follow_requests table may or may not exist; fail silently
     try {
-      const { data, error } = await supabaseClient
-        .from('follow_requests')
-        .select('id, requester_id')
-        .eq('recipient_id', session.user.id)
-        .eq('status', 'pending');
-      if (error || !data) { panel.innerHTML = '<div class="chat-list-empty"><p>No pending requests</p></div>'; return; }
-      if (data.length === 0) { panel.innerHTML = '<div class="chat-list-empty"><p>No pending requests</p></div>'; return; }
-
-      const ids = [...new Set(data.map(r => r.requester_id))];
-      const { data: profs } = await supabaseClient
-        .from('profiles')
-        .select('id, username, display_name, pfp_url')
-        .in('id', ids);
-      const byId = {};
-      (profs || []).forEach(p => { byId[p.id] = p; });
-
+      const { data, error } = await supabaseClient.rpc('get_pending_follow_requests');
+      if (error) throw error;
+      const requests = data || [];
       const badge = el('clt-requests-badge');
-      if (badge) { badge.textContent = data.length; badge.style.display = 'inline-flex'; }
-
+      if (badge) {
+        badge.textContent = String(requests.length);
+        badge.style.display = requests.length ? 'inline-flex' : 'none';
+      }
+      if (!requests.length) {
+        panel.innerHTML = '<div class="chat-list-empty"><p>No pending requests</p></div>';
+        return;
+      }
       panel.innerHTML = '';
-      data.forEach(r => {
-        const p = byId[r.requester_id];
-        if (!p) return;
+      requests.forEach(r => {
         const item = document.createElement('div');
         item.className = 'chat-request-item';
-        item.appendChild(buildAvatar(p.username, p.pfp_url, 44, 'chat-convo-av'));
+        item.appendChild(buildAvatar(r.username, r.pfp_url, 44, 'chat-convo-av'));
         const info = document.createElement('div');
         info.className = 'chat-convo-info';
-        info.innerHTML = `<div class="chat-convo-name">${escapeHTML(p.display_name || p.username)}</div>
+        info.innerHTML = `<div class="chat-convo-name">${escapeHTML(r.display_name || r.username || 'User')}</div>
                           <div class="chat-convo-preview">wants to follow you</div>`;
         item.appendChild(info);
         panel.appendChild(item);
       });
-    } catch (e) { console.error('loadRequests error:', e); }
+    } catch (e) {
+      console.error('loadRequests error:', e);
+      panel.innerHTML = '<div class="chat-list-empty"><p>Could not load requests</p></div>';
+    }
   }
 
   async function openNewChatPicker() {
@@ -1316,19 +1306,35 @@ const Chat = (() => {
         }
       }
 
-      // Create new DM
+      // The current schema requires a slug and both participant usernames.
+      const myUsername = currentUser?.username || session.user.email?.split('@')[0] || 'user';
+      const otherUsername = user.username;
+      if (!otherUsername) { showToast('This user has no username yet', 'error'); return; }
+
+      const dmSlug = 'dm-' + [myUsername, otherUsername].sort().join('-') + '-' + Date.now().toString(36);
       const { data: newConvo, error } = await supabaseClient
         .from('conversations')
-        .insert({ type: 'dm', last_message_at: new Date().toISOString() })
+        .insert({
+          type: 'dm',
+          slug: dmSlug,
+          dm_user_a: myUsername,
+          dm_user_b: otherUsername,
+          last_message_at: new Date().toISOString()
+        })
         .select('id, type, last_message_at')
         .single();
 
       if (error) { console.error('[startDmWith] create convo:', error); showToast('Could not create chat', 'error'); return; }
 
-      await supabaseClient.from('conversation_members').insert([
+      const { error: membersError } = await supabaseClient.from('conversation_members').insert([
         { conversation_id: newConvo.id, user_id: myId },
         { conversation_id: newConvo.id, user_id: user.id }
       ]);
+      if (membersError) {
+        console.error('[startDmWith] add members:', membersError);
+        showToast('Chat was created but participants could not be added', 'error');
+        return;
+      }
 
       await loadConversations();
       renderConversationList();
@@ -1439,7 +1445,7 @@ const Login = (() => {
     if (!form) return;
 
     supabaseClient.auth.getSession().then(({ data }) => {
-      if (data.session) window.location.href = '/chat.html';
+      if (data.session) window.location.href = '/';
     });
 
     form.addEventListener('submit', async (e) => {
@@ -1452,7 +1458,7 @@ const Login = (() => {
           password: passwordInput.value
         });
         if (error) throw error;
-        if (data.session) window.location.href = '/chat.html';
+        if (data.session) window.location.href = '/';
       } catch (err) {
         if (errorEl) errorEl.textContent = err.message || 'Login failed';
       } finally {
