@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#151515">
+  <title>Text Lab</title>
+  <style>
+    :root { color-scheme: dark; --bg:#101010; --panel:#1b1b1b; --line:#343434; --accent:#e04444; --muted:#aaa; }
+    * { box-sizing:border-box; }
+    body { margin:0; min-height:100vh; padding:32px 16px; background:radial-gradient(circle at top,#292020 0,#101010 48%); color:#f5f5f5; font:16px/1.5 system-ui,sans-serif; }
+    main { width:min(760px,100%); margin:auto; }
+    header { margin-bottom:22px; }
+    .eyebrow { color:#ff7777; text-transform:uppercase; letter-spacing:.16em; font-size:.75rem; font-weight:700; }
+    h1 { margin:5px 0; font-size:clamp(2rem,7vw,3.2rem); }
+    header p,.muted { color:var(--muted); }
+    .panel { background:color-mix(in srgb,var(--panel) 94%,transparent); border:1px solid var(--line); border-radius:18px; padding:20px; box-shadow:0 18px 55px #0005; }
+    textarea { width:100%; min-height:190px; resize:vertical; border:1px solid #454545; border-radius:12px; padding:14px; background:#111; color:white; font:inherit; outline:none; }
+    textarea:focus { border-color:var(--accent); }
+    .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin:14px 0 20px; }
+    .stat { background:#111; border:1px solid var(--line); border-radius:12px; padding:12px; }
+    .stat strong { display:block; font-size:1.45rem; }
+    .stat span { color:var(--muted); font-size:.78rem; }
+    .actions { display:flex; flex-wrap:wrap; gap:9px; }
+    button { border:1px solid #454545; border-radius:10px; padding:10px 13px; background:#292929; color:white; font:inherit; cursor:pointer; }
+    button:hover { border-color:#ff7777; background:#382424; }
+    button.primary { background:#b92f38; border-color:#b92f38; }
+    button.primary:hover { background:#d33b45; }
+    #notice { min-height:24px; margin:12px 0 0; color:#ff9999; font-size:.9rem; }
+    footer { text-align:center; color:#777; font-size:.8rem; margin-top:18px; }
+    @media(max-width:520px) { .stats { grid-template-columns:repeat(2,1fr); } .panel { padding:14px; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="eyebrow">A tiny browser experiment</div>
+      <h1>Text Lab<span style="color:#e04444">.</span></h1>
+      <p>Drop in some text, watch the stats update, and play with a few transformations.</p>
+    </header>
+    <section class="panel">
+      <textarea id="editor" placeholder="Start typing or paste something here..."></textarea>
+      <div class="stats" aria-live="polite">
+        <div class="stat"><strong id="words">0</strong><span>Words</span></div>
+        <div class="stat"><strong id="chars">0</strong><span>Characters</span></div>
+        <div class="stat"><strong id="sentences">0</strong><span>Sentences</span></div>
+        <div class="stat"><strong id="reading">0 min</strong><span>Reading time</span></div>
+      </div>
+      <div class="actions">
+        <button class="primary" id="random">Random sentence</button>
+        <button id="upper">UPPERCASE</button>
+        <button id="lower">lowercase</button>
+        <button id="reverse">Reverse</button>
+        <button id="copy">Copy text</button>
+        <button id="clear">Clear</button>
+      </div>
+      <p id="notice" role="status"></p>
+    </section>
+    <footer>TEXT LAB · Built with plain HTML, CSS & JavaScript</footer>
+  </main>
+  <script>
+    const editor = document.querySelector('#editor');
+    const words = document.querySelector('#words');
+    const chars = document.querySelector('#chars');
+    const sentences = document.querySelector('#sentences');
+    const reading = document.querySelector('#reading');
+    const notice = document.querySelector('#notice');
+
+    function updateStats() {
+      const value = editor.value;
+      const trimmed = value.trim();
+      const wordList = trimmed ? trimmed.split(/\s+/) : [];
+      words.textContent = wordList.length;
+      chars.textContent = value.length;
+      sentences.textContent = (value.match(/[.!?]+(?=\s|$)/g) || []).length;
+      reading.textContent = wordList.length ? Math.max(1, Math.ceil(wordList.length / 200)) + ' min' : '0 min';
+    }
+    function announce(message) {
+      notice.textContent = message;
+      window.clearTimeout(announce.timer);
+      announce.timer = window.setTimeout(() => notice.textContent = '', 2200);
+    }
+    editor.addEventListener('input', updateStats);
+    document.querySelector('#random').addEventListener('click', () => {
+      const samples = [
+        'Small experiments can lead to surprisingly big ideas.',
+        'The best way to learn is to build something and test it.',
+        'A quiet afternoon is perfect for making a little progress.',
+        'Every great project starts with one curious question.',
+        'Keep it simple, make it useful, and improve it over time.'
+      ];
+      editor.value += (editor.value.trim() ? '\n' : '') + samples[Math.floor(Math.random() * samples.length)];
+      updateStats();
+      announce('A random sentence was added.');
+    });
+    document.querySelector('#upper').addEventListener('click', () => { editor.value = editor.value.toUpperCase(); updateStats(); });
+    document.querySelector('#lower').addEventListener('click', () => { editor.value = editor.value.toLowerCase(); updateStats(); });
+    document.querySelector('#reverse').addEventListener('click', () => { editor.value = [...editor.value].reverse().join(''); updateStats(); });
+    document.querySelector('#copy').addEventListener('click', async () => {
+      if (!editor.value) return announce('There is no text to copy yet.');
+      try { await navigator.clipboard.writeText(editor.value); announce('Copied to clipboard.'); }
+      catch { editor.select(); announce('Clipboard access was blocked. Select and copy the text manually.'); }
+    });
+    document.querySelector('#clear').addEventListener('click', () => { editor.value = ''; updateStats(); announce('Text cleared.'); });
+    updateStats();
+  </script>
+</body>
+</html>
