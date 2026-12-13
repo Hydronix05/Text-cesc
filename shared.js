@@ -765,9 +765,10 @@ const Workspace = (() => {
           target.matches('input, textarea, select, button, a, [contenteditable="true"]') ||
           !!target.closest('button, a, [contenteditable="true"]')
         );
-        if (!isTyping && !panelOpen) {
+        if (!isTyping) {
           e.preventDefault();
-          openRightPanel();
+          if (panelOpen) closeRightPanel();
+          else openRightPanel();
           return;
         }
       }
